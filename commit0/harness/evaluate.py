@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from collections import Counter
+from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datasets import load_dataset
@@ -11,12 +12,26 @@ from typing import Iterator, Union
 from commit0.harness.run_pytest_ids import main as run_tests
 from commit0.harness.get_pytest_ids import main as get_tests
 from commit0.harness.constants import RepoInstance, SPLIT, RUN_PYTEST_LOG_DIR
+from commit0.harness.swebench import get_test_files, grade, is_swebench
 from commit0.harness.utils import get_hash_string, get_active_branch
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+
+
+def report_swebench(results: list[dict]) -> None:
+    """Print the results of SWE-bench tasks. A task only counts if it is resolved."""
+    print("instance,runtime,num_passed/num_tests,resolved")
+    for x in sorted(results, key=lambda x: x["sum"], reverse=True):
+        print(
+            f"{x['name']},{x['sum']},{x['num_passed']}/{x['num_tests']},{x['resolved']}"
+        )
+    num_resolved = sum(x["resolved"] for x in results)
+    print(f"total runtime: {sum(x['sum'] for x in results)}")
+    print(f"average pass rate: {sum(x['passed'] for x in results) / len(results)}")
+    print(f"resolved: {num_resolved}/{len(results)} ({num_resolved / len(results)})")
 
 
 def main(
@@ -33,7 +48,8 @@ def main(
     rebuild_image: bool,
 ) -> None:
     dataset: Iterator[RepoInstance] = load_dataset(dataset_name, split=dataset_split)  # type: ignore
-    if "swe" in dataset_name.lower():
+    swebench = is_swebench(dataset_name)
+    if swebench:
         if repo_split == "all":
             repos = dataset["instance_id"]  # type: ignore
         else:
@@ -42,15 +58,19 @@ def main(
         repos = SPLIT[repo_split]
     triples = []
     log_dirs = []
+    swebench_examples = []
     for example in dataset:
         repo_name = example["repo"].split("/")[-1]
-        if "swe" in dataset_name.lower():
+        if swebench:
             if repo_split != "all" and repo_split not in example["instance_id"]:
                 continue
+            swebench_examples.append(example)
+            test_ids = " ".join(get_test_files(example))
         else:
             if repo_split != "all" and repo_name not in SPLIT[repo_split]:
                 continue
-        hashed_test_ids = get_hash_string(example["test"]["test_dir"])
+            test_ids = example["test"]["test_dir"]
+        hashed_test_ids = get_hash_string(test_ids)
         if branch is None:
             git_path = os.path.join(base_dir, example["instance_id"])
             branch = get_active_branch(git_path)
@@ -61,7 +81,7 @@ def main(
             / hashed_test_ids
         )
         log_dirs.append(str(log_dir))
-        triples.append((example["instance_id"], example["test"]["test_dir"], branch))
+        triples.append((example["instance_id"], test_ids, branch))
 
     with tqdm(total=len(repos), smoothing=0, desc="Evaluating repos") as pbar:
         with ThreadPoolExecutor(max_workers=num_workers) as executor:
@@ -81,12 +101,25 @@ def main(
                     num_cpus,
                     rebuild_image=rebuild_image,
                     verbose=0,
-                ): None
+                ): repo
                 for repo, test_dir, branch in triples
             }
             # Wait for each future to complete
             for future in as_completed(futures):
                 pbar.update(1)
+                error = future.exception()
+                # a finished test run ends with sys.exit
+                if error is not None and not isinstance(error, SystemExit):
+                    logger.error(f"Could not run {futures[future]}: {error}")
+
+    if swebench:
+        report_swebench(
+            [
+                grade(example, Path(log_dir))
+                for example, log_dir in zip(swebench_examples, log_dirs)
+            ]
+        )
+        return
 
     # get numbers
     out = []

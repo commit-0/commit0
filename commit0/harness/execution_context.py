@@ -18,7 +18,7 @@ from typing import Optional, Type
 from types import TracebackType
 
 from commit0.harness.constants import Files
-from commit0.harness.spec import Spec
+from commit0.harness.spec import Spec, SWEBenchSpec
 from commit0.harness.docker_build import (
     close_logger,
 )
@@ -164,14 +164,33 @@ class Modal(ExecutionContext):
 
         self.app = modal.App.lookup("commit0", create_if_missing=True)
 
-        # the image must exist on dockerhub
-        reponame = spec.repo.split("/")[-1]
-        image_name = f"wentingzhao/{reponame}:v0".lower()
-        image = modal.Image.from_registry(image_name, force_build=rebuild_image)
+        if isinstance(spec, SWEBenchSpec):
+            image = self.build_image(spec, log_dir, rebuild_image)
+        else:
+            # the image must exist on dockerhub
+            reponame = spec.repo.split("/")[-1]
+            image_name = f"wentingzhao/{reponame}:v0".lower()
+            image = modal.Image.from_registry(image_name, force_build=rebuild_image)
         if files_to_copy:
             for _, f in files_to_copy.items():
                 image = image.add_local_file(str(f["src"]), str(f["dest"]))  # type: ignore
         self.image = image
+
+    @staticmethod
+    def build_image(spec: Spec, log_dir: Path, force_build: bool) -> modal.Image:
+        """Build the image of a repo on Modal, in the same way as `commit0 build`.
+
+        Modal caches the image, so only the first run of each repo is slow.
+        """
+        dockerfile = log_dir / "Dockerfile"
+        dockerfile.write_text(spec.base_dockerfile)
+        setup_script = log_dir / "setup.sh"
+        setup_script.write_text(spec.setup_script)
+        return (
+            modal.Image.from_dockerfile(dockerfile, force_build=force_build)
+            .add_local_file(setup_script, "/root/setup.sh", copy=True)
+            .run_commands("/bin/bash /root/setup.sh")
+        )
 
     def exec_run_with_timeout(self, command: str) -> tuple[str, bool, float]:
         """Execute command on modal sandbox"""

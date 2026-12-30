@@ -14,6 +14,7 @@ from commit0.harness.constants import (
     SimpleInstance,
 )
 from commit0.harness.spec import make_spec
+from commit0.harness.swebench import get_patched_files, is_django, to_django_labels
 from commit0.harness.utils import (
     EvaluationError,
     get_hash_string,
@@ -144,8 +145,13 @@ def main(
                     example["test"]["patch"] + "\n\n" + example["test"]["test_patch"]
                 )
             else:
+                # Leave out changes to the files in the test patch. If both change the same
+                # lines, git rejects the whole patch, including the fix.
                 patch = generate_patch_between_commits(
-                    local_repo, example["base_commit"], commit_id
+                    local_repo,
+                    example["base_commit"],
+                    commit_id,
+                    exclude=get_patched_files(example["test"]["test_patch"]),
                 )
                 patch += "\n\n" + example["test"]["test_patch"]
         else:
@@ -154,6 +160,8 @@ def main(
             )
 
         # make eval file
+        if dataset_type == "swebench" and is_django(example):
+            test_ids = to_django_labels(test_ids)
         if coverage:
             coverage_text = (
                 f" --cov={example['src_dir']} --cov-branch --cov-report json"

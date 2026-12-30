@@ -232,3 +232,13 @@ The following sequence runs an agent on a Commit0 split and evaluates the result
 * **Stateful configuration files**: `.commit0.yaml` (from `commit0 setup`) and `.agent.yaml` (from `agent config`)
 * **Agent logs and config snapshots**: `logs/agent/<repo_name>/<branch>/<timestamp>/`
 * **Pytest reports and evaluation logs**: `logs/pytest/<repo_name>/<branch>/<hashed_test_ids>/report.json` (alongside `test_output.txt`, `pytest_exit_code.txt`, and `run_pytest.log`)
+
+## SWE-bench
+
+Commit0 can also run the tasks of SWE-bench Verified:
+
+```bash
+commit0 setup pallets__flask-5014 --dataset-name wentingzhao/SWE-bench_Verified
+```
+
+See [the SWE-bench docs](docs/swebench.md) for the full workflow.

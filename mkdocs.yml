@@ -5,6 +5,7 @@ nav:
   - Home: index.md
   - Commit0: setupdist.md
   - Agent: agent.md
+  - SWE-bench: swebench.md
   - API: api.md
   - Leaderboard: analysis.md
 theme:

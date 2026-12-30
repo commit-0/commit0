@@ -97,6 +97,8 @@ def build_image(
 
         # Log the build process continuously
         for chunk in response:
+            if "error" in chunk:
+                raise docker.errors.DockerException(chunk["error"])
             if "stream" in chunk:
                 # Remove ANSI escape sequences from the log
                 chunk_stream = ansi_escape.sub("", chunk["stream"])
