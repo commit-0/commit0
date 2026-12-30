@@ -171,6 +171,64 @@ Available options include:
 |----------|------|-------------|---------|
 | `branch` | str | Branch to run the agent on, you can specific the name of the branch | |
 | `--backend` | str | Test backend to run the agent on, ignore this option if you are not adding `run_tests` option to agent. | `modal` |
-| `--log-dir` | str | Log directory to store the logs. | `logs/aider` |
+| `--log-dir` | str | Log directory to store the logs. | `logs/agent` |
 | `--max-parallel-repos` | int | Maximum number of repositories for agent to run in parallel. Running in sequential if set to 1. | `1` |
 | `--display-repo-progress-num` | int | Number of repo progress displayed when running. | `5` |
+
+## End-to-End Workflow
+
+The following sequence runs an agent on a Commit0 split and evaluates the resulting code from start to finish:
+
+1. **Set up the benchmark repositories**
+
+   ```bash
+   commit0 setup lite
+   ```
+
+   This clones each repository in the `lite` split into `repos/<repo_name>/` (configurable via `--base-dir`), checks out the base branch `commit0`, and saves the stateful configuration to `.commit0.yaml`.
+
+2. **Build local Docker images (optional — only needed for `--backend local`)**
+
+   ```bash
+   commit0 build
+   ```
+
+   Skip this step if you are using the default `--backend modal` runner.
+
+3. **Configure the agent**
+
+   ```bash
+   export ANTHROPIC_API_KEY="your-api-key"
+   agent config aider --run-tests
+   ```
+
+   This writes the agent configuration to `.agent.yaml`. Omit `--run-tests` to run without test feedback.
+
+4. **Run the agent on a target branch**
+
+   ```bash
+   agent run my-branch --backend modal
+   ```
+
+   For each repository in the split, the agent creates or checks out branch `my-branch` inside `repos/<repo_name>/` and commits its generated code directly to that git branch. Per-run logs and a snapshot of `.agent.yaml` are stored in `logs/agent/<repo_name>/my-branch/<timestamp>/` (configurable via `--log-dir`). Use `--backend local` to run tests in local Docker containers instead of Modal.
+
+5. **Evaluate the generated code**
+
+   ```bash
+   commit0 evaluate --branch my-branch --backend modal
+   ```
+
+   This evaluates all repositories in the split on branch `my-branch` (or pass `--backend local` for Docker), writes pytest JSON/text reports to `logs/pytest/<repo_name>/my-branch/<hashed_test_ids>/report.json`, and prints the per-repo `num_passed/num_tests` summary, total runtime, and average pass rate.
+
+   To run tests on a single repository instead of the full split:
+
+   ```bash
+   commit0 test simpy tests/test_event.py --branch my-branch --backend modal
+   ```
+
+### Output Locations
+
+* **Cloned repositories and agent commits**: `repos/<repo_name>/` on branch `<branch>` (branched from `commit0`)
+* **Stateful configuration files**: `.commit0.yaml` (from `commit0 setup`) and `.agent.yaml` (from `agent config`)
+* **Agent logs and config snapshots**: `logs/agent/<repo_name>/<branch>/<timestamp>/`
+* **Pytest reports and evaluation logs**: `logs/pytest/<repo_name>/<branch>/<hashed_test_ids>/report.json` (alongside `test_output.txt`, `pytest_exit_code.txt`, and `run_pytest.log`)

@@ -47,14 +47,32 @@ Available options include:
 
 `--branch: str`: Branch to run the agent on, you can specific the name of the branch
 `--backend: str`: Test backend to run the agent on, ignore this option if you are not adding `run_tests` option to agent. [Default: `modal`]
-`--log-dir: str`: Log directory to store the logs. [Default: `logs/aider`]
+`--log-dir: str`: Log directory to store the logs. [Default: `logs/agent`]
 `--max-parallel-repos: int`: Maximum number of repositories for agent to run in parallel. Running in sequential if set to 1. [Default: `1`]
 `--display-repo-progress-num: int`: Number of repo progress displayed when running. [Default: `5`]
 
 
-### Example: Running aider
-Step 1: Configure aider: `agent config aider`
-Step 2: Run aider on a branch: `agent run aider_branch`
+### Example: End-to-End Workflow with Aider
+Step 1: Set up the split (clones repos into `repos/<repo_name>/` on base branch `commit0` and writes `.commit0.yaml`):
+```bash
+commit0 setup lite
+```
+Step 2: (Local Docker backend only) Build local images:
+```bash
+commit0 build
+```
+Step 3: Configure aider (writes `.agent.yaml`):
+```bash
+agent config aider --run-tests
+```
+Step 4: Run aider on a target branch (commits generated code to branch `aider_branch` in `repos/<repo_name>/` and writes logs to `logs/agent/<repo_name>/aider_branch/<timestamp>/`):
+```bash
+agent run aider_branch --backend modal
+```
+Step 5: Evaluate the generated branch (writes pytest reports to `logs/pytest/<repo_name>/aider_branch/<hashed_test_ids>/report.json` and prints the per-repo `num_passed/num_tests` summary):
+```bash
+commit0 evaluate --branch aider_branch --backend modal
+```
 
 ### Other Agent:
 Refer to `class Agents` in `agent/agents.py`. You can design your own agent by inheriting `Agents` class and implement the `run` method.
