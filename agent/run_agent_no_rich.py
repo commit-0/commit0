@@ -124,7 +124,9 @@ def run_agent_for_repo(
         if agent_config is None:
             raise ValueError("Invalid input")
 
-        if swebench and not agent_config.run_entire_dir_lint:
+        if swebench and (
+            agent_config.run_tests or not agent_config.run_entire_dir_lint
+        ):
             _ = run_agent_on_issue(
                 agent,
                 agent_config,

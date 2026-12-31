@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+import git
 import pytest
 
-from agent import agent_utils
+from agent import agent_utils, run_agent, run_agent_no_rich
 from agent.agent_utils import (
     COMMIT0_PROMPT,
     SWEBENCH_PROMPT,
@@ -21,6 +23,8 @@ EXAMPLE: Any = {
     "test": {
         "FAIL_TO_PASS": json.dumps(["tests/test_new.py::test_x"]),
         "PASS_TO_PASS": json.dumps(["tests/test_old.py::test_y"]),
+        "test_patch": "diff --git a/tests/test_new.py b/tests/test_new.py\n"
+        "diff --git a/tests/test_old.py b/tests/test_old.py\n",
     },
 }
 
@@ -87,6 +91,10 @@ def test_get_swebench_examples(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     assert len(get_swebench_examples(dataset, "all")) == 2
 
+    # other SWE-bench datasets have the text already, and tasks that aren't in this one
+    other = [{"instance_id": "other__other-1", "problem_statement": "Its own text."}]
+    assert get_swebench_examples(other, "all") == other
+
 
 def test_agent_gets_the_issue(tmp_path: Path) -> None:
     """Verify that the agent is asked to fix the issue, without test feedback."""
@@ -115,3 +123,50 @@ def test_agent_options(tmp_path: Path) -> None:
     assert "test_old.py" in message
     assert f"test {tmp_path} 'tests/test_new.py tests/test_old.py' --br" in test_cmd
     assert "lint pallets__flask-1 " in lint_cmd
+
+
+@pytest.mark.parametrize("runner", [run_agent, run_agent_no_rich])
+@pytest.mark.parametrize(
+    "options, num_runs",
+    [
+        ({}, 1),
+        ({"run_tests": True}, 1),
+        # as for other datasets, the tests go before the lint
+        ({"run_tests": True, "run_entire_dir_lint": True}, 1),
+        # nothing was changed yet, so there is nothing to lint
+        ({"run_entire_dir_lint": True}, 0),
+    ],
+)
+def test_runners(
+    runner: Any,
+    options: dict,
+    num_runs: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify that both runners give the agent the issue once, on its own branch."""
+    repo = git.Repo.init(tmp_path / "pallets__flask-1")
+    actor = git.Actor("a", "a@example.com")
+    commit = repo.index.commit("first", author=actor, committer=actor)
+    example = {**EXAMPLE, "base_commit": commit.hexsha}
+    config = {"dataset_name": "x/SWE-bench_Verified"}
+    agent = mock.Mock()
+    agent.run.return_value.last_cost = 0.0
+    monkeypatch.setattr(runner, "read_commit0_config_file", lambda _: config)
+    monkeypatch.setattr(runner, "AiderAgents", lambda *_: agent)
+    extra = {"update_queue": mock.Mock()} if runner is run_agent else {}
+    runner.run_agent_for_repo(
+        str(tmp_path),
+        make_config(**options),
+        example,
+        "my-branch",
+        backend="local",
+        log_dir=str(tmp_path / "logs"),
+        **extra,
+    )
+    assert repo.active_branch.name == "my-branch"
+    assert agent.run.call_count == num_runs
+    if num_runs:
+        message, test_cmd = agent.run.call_args.args[:2]
+        assert "Blueprints accept an empty name." in message
+        assert bool(test_cmd) == options.get("run_tests", False)

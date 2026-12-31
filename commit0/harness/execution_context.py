@@ -9,6 +9,7 @@ import docker
 import logging
 import modal
 import modal.io_streams
+import re
 from enum import auto
 from e2b_code_interpreter import Sandbox
 from strenum import StrEnum
@@ -183,13 +184,14 @@ class Modal(ExecutionContext):
         Modal caches the image, so only the first run of each repo is slow.
         """
         dockerfile = log_dir / "Dockerfile"
-        dockerfile.write_text(spec.base_dockerfile)
+        # Modal always builds for linux/amd64, and has its own parser for Dockerfiles
+        dockerfile.write_text(re.sub(r"--platform=\S+ ", "", spec.base_dockerfile))
         setup_script = log_dir / "setup.sh"
         setup_script.write_text(spec.setup_script)
         return (
             modal.Image.from_dockerfile(dockerfile, force_build=force_build)
             .add_local_file(setup_script, "/root/setup.sh", copy=True)
-            .run_commands("/bin/bash /root/setup.sh")
+            .run_commands("/bin/bash /root/setup.sh", force_build=force_build)
         )
 
     def exec_run_with_timeout(self, command: str) -> tuple[str, bool, float]:

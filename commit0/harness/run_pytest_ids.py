@@ -14,7 +14,13 @@ from commit0.harness.constants import (
     SimpleInstance,
 )
 from commit0.harness.spec import make_spec
-from commit0.harness.swebench import get_patched_files, is_django, to_django_labels
+from commit0.harness.swebench import (
+    check_backend,
+    get_patched_files,
+    is_django,
+    is_swebench,
+    to_django_labels,
+)
 from commit0.harness.utils import (
     EvaluationError,
     get_hash_string,
@@ -55,6 +61,8 @@ def main(
     )  # type: ignore
     dataset_name = dataset_name.lower()
     absolute = backend != "e2b"
+    if is_swebench(dataset_name):
+        check_backend(backend)
     spec = None
     example = None
     repo_name = None
@@ -90,6 +98,10 @@ def main(
     # set up logging
     log_dir = RUN_PYTEST_LOG_DIR / repo_name / branch / hashed_test_ids
     log_dir.mkdir(parents=True, exist_ok=True)
+    # If this run fails, the results of an earlier run must not be mistaken for its own
+    result_files = ["report.json", "pytest_exit_code.txt", "test_output.txt"]
+    for name in result_files + ["coverage.json"]:
+        (log_dir / name).unlink(missing_ok=True)
     log_file = log_dir / "run_pytest.log"
     logger = setup_logger(repo_name, log_file, verbose=verbose)
 
@@ -220,11 +232,7 @@ def main(
             "dest": Path("/patch.diff" if absolute else "patch.diff"),
         },
     )
-    files_to_collect = [
-        "report.json",
-        "pytest_exit_code.txt",
-        "test_output.txt",
-    ]
+    files_to_collect = result_files
     if coverage:
         files_to_collect.append("coverage.json")
 

@@ -223,9 +223,10 @@ class SWEBenchSpec(Spec):
         """
         specs = self.instance["setup"]
         repo = self.instance["repo"]
-        version = int(str(specs["python"]).split(".")[-1])
+        python = str(specs["python"])
+        version = int(python.split(".")[-1])
         if version < 7:
-            specs["python"] = 3.7
+            python = "3.7"
 
         base_commit = self.instance["base_commit"]
         setup_commands = [
@@ -243,7 +244,7 @@ class SWEBenchSpec(Spec):
             # Newer versions of uv can use Python 3.7, but can't download it
             setup_commands.append("uvx uv@0.6.17 python install 3.7")
         setup_commands += [
-            f"uv venv --python {specs['python']}",
+            f"uv venv --python {python}",
             "source .venv/bin/activate",
             "which python",
         ]
@@ -301,11 +302,16 @@ class SWEBenchSpec(Spec):
         if "pytest -n " in self.instance["test"]["test_cmd"]:
             test_packages += " pytest-xdist"
         setup_commands.append(f"uv pip install {test_packages}")
+        if is_pytest(self.instance):
+            # Versions around 6.0 can't convert the report of a skipped test to text in this
+            # way, so the JSON plugin would crash and end the test run
+            setup_commands.append(
+                "sed -i 's/report.longreprtext/str(report.longrepr or \"\")/' .venv/lib/python*/site-packages/pytest_jsonreport/serialize.py"
+            )
         return setup_commands
 
     def make_eval_script_list(self) -> list[str]:
         """Run the tests."""
-        diff_path = "/patch.diff" if self.absolute else "../patch.diff"
         if is_django(self.instance):
             # Django's runner has no option for a JSON report or coverage
             test_cmd = f"{DJANGO_TEST_CMD} {{test_ids}}"
@@ -345,7 +351,7 @@ class SWEBenchSpec(Spec):
                 f"cd {self.repo_directory}",
                 "source .venv/bin/activate",
                 f"git reset --hard {self.instance['base_commit']}",
-                f"git apply --allow-empty -v {diff_path}",
+                "git apply --allow-empty -v /patch.diff",
             ]
             + results
             + [

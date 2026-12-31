@@ -418,12 +418,18 @@ def get_repo_name(dataset_name: str, example: RepoInstance) -> str:
 
 def get_swebench_examples(dataset: Iterable[Any], repo_split: str) -> list[dict]:
     """Select the SWE-bench tasks to run, and add the text of their issues."""
+    examples = [
+        example
+        for example in dataset
+        if repo_split == "all" or repo_split in example["instance_id"]
+    ]
+    if all("problem_statement" in example for example in examples):
+        return examples
     issues = load_dataset(PROBLEM_STATEMENT_DATASET, split="test")
     problem_statements = dict(zip(issues["instance_id"], issues["problem_statement"]))  # type: ignore
     return [
         {**example, "problem_statement": problem_statements[example["instance_id"]]}
-        for example in dataset
-        if repo_split == "all" or repo_split in example["instance_id"]
+        for example in examples
     ]
 
 

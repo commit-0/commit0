@@ -28,8 +28,9 @@ Then build the image if you want to run the tests with Docker:
 commit0 build
 ```
 
-You can skip this with `--backend modal`. The images are then built on Modal when a
-task is run for the first time.
+You can skip this with `--backend modal`, which builds each image on Modal when its task
+is run for the first time. This is newer and less tested than `--backend local`. The E2B
+backend can't run SWE-bench tasks.
 
 ### Run the tests on your own fix
 
@@ -57,10 +58,18 @@ commit0 evaluate --branch my-fix --backend local
 ```
 
 For each task this runs the test files that contain the graded tests. It prints how many
-of the graded tests passed, and how many tasks are resolved.
+of the graded tests passed, and how many tasks are resolved. As in SWE-bench, a test that
+passed before the fix may be skipped, but the tests for the issue itself have to pass.
 
-Some tests of `requests` call httpbin.org, so they can fail when that site is slow or
-has changed.
+A few tasks can stay unresolved even with the real fix, as they do in SWE-bench:
+
+- Some tests of `requests` call httpbin.org, so they can fail when that site is slow or
+  has changed.
+- `astropy__astropy-8707` and `astropy__astropy-8872` have tests that fail with the version
+  of pytest that SWE-bench uses for them.
+- `astropy__astropy-7606` is graded on a test name that pytest doesn't print anymore.
+- `django__django-10097` has no test files of its own, so it runs the whole test suite of
+  Django. That takes about 10 minutes, and 12 of its 1,870 graded tests fail.
 
 Django has its own test runner. Commit0 uses it for Django tasks, so there is no
 `report.json` or coverage for them. The results are read from `test_output.txt`.
@@ -78,6 +87,10 @@ The agent gets the text of the issue, which is loaded from
 [princeton-nlp/SWE-bench_Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified).
 It has to find the files to change by itself.
 
-With `agent config aider --run-tests`, the agent also sees the results of the tests that
-the task is graded on. This is useful to study execution feedback, but the scores can't
-be compared to the SWE-bench leaderboard.
+Two options of `agent config` give the agent information that SWE-bench keeps from it, so
+the scores can't be compared to the SWE-bench leaderboard:
+
+- `--run-tests` shows it the results of the tests that the task is graded on. Add
+  `--backend local` to `agent run` to run them with Docker.
+- `--use-unit-tests-info` shows it the test files that will be used, as they were before
+  the fix.

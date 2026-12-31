@@ -26,6 +26,13 @@ def is_swebench(dataset_name: str) -> bool:
     return "swe" in dataset_name.lower()
 
 
+def check_backend(backend: str) -> None:
+    """Refuse the backend that can't run SWE-bench tasks."""
+    if backend.lower() == "e2b":
+        # some tasks need system packages, and E2B has no root access to install them
+        raise ValueError("E2B can't run SWE-bench tasks. Use local or modal instead.")
+
+
 def is_django(example: Any) -> bool:
     """Whether a task belongs to Django."""
     return example["repo"].split("/")[-1] == "django"
@@ -46,13 +53,20 @@ def get_patched_files(patch: str) -> list[str]:
     return re.findall(r"^diff --git a/.* b/(.*)$", patch, re.MULTILINE)
 
 
-def get_graded_tests(example: Any) -> list[str]:
-    """List the tests that must pass for a task to be resolved."""
-    test_ids = json.loads(example["test"]["FAIL_TO_PASS"]) + json.loads(
-        example["test"]["PASS_TO_PASS"]
-    )
-    # "[100%]" is pytest's progress marker. It got into two of the upstream lists.
-    return [test_id for test_id in test_ids if test_id != "[100%]"]
+def get_graded_tests(example: Any) -> tuple[list[str], list[str]]:
+    """List the tests that a fix has to make pass, and those that it must not break."""
+    patched_files = get_patched_files(example["test"]["test_patch"])
+
+    def is_real(test_id: str) -> bool:
+        # The lists were read from pytest's text output. For pytest's own tests, that also
+        # has progress markers, and the name of a test that only runs inside another test.
+        if "::" in test_id:
+            return test_id.split("::")[0] in patched_files
+        return test_id != "[100%]"
+
+    fail_to_pass = json.loads(example["test"]["FAIL_TO_PASS"])
+    pass_to_pass = json.loads(example["test"]["PASS_TO_PASS"])
+    return list(filter(is_real, fail_to_pass)), list(filter(is_real, pass_to_pass))
 
 
 def get_test_files(example: Any) -> list[str]:
@@ -60,9 +74,10 @@ def get_test_files(example: Any) -> list[str]:
 
     The list is empty when they are spread over the whole test suite.
     """
+    fail_to_pass, pass_to_pass = get_graded_tests(example)
     files = {
         test_id.split("::")[0]
-        for test_id in get_graded_tests(example)
+        for test_id in fail_to_pass + pass_to_pass
         if "::" in test_id
     }
     if not files:
@@ -84,85 +99,112 @@ def to_django_labels(test_ids: str) -> str:
     return " ".join(labels)
 
 
+def add_outcome(outcomes: dict[str, str], name: str, outcome: str) -> None:
+    """Add the outcome of a test. If several tests share a name, the worst one counts."""
+    severity = {"passed": 0, "xfailed": 0, "skipped": 1}
+    outcomes[name] = max(
+        outcome, outcomes.get(name, outcome), key=lambda x: severity.get(x, 2)
+    )
+
+
 def parse_django_output(output: str) -> tuple[dict[str, str], float]:
     """Read the outcome of each test, and the runtime, from Django's test output.
+
+    A test with a docstring is printed as its name, with the docstring on the next line, and
+    SWE-bench knows it by the docstring. Python before 3.7.7 leaves out docstrings that start
+    with an empty line though, so in the tasks for Python 3.5 and 3.6, SWE-bench knows those
+    tests by name. We run these tasks with a newer version, so both names get the outcome.
 
     Adapted from SWE-bench's own log parser, which the graded test names come from:
     https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/log_parsers/python.py
     """
-    names = {"ok": "passed", "fail": "failed", "error": "error", "skipped": "skipped"}
-    outcomes = {}
+    names = {"ok": "passed", "FAIL": "failed", "ERROR": "error", "skipped": "skipped"}
+    result = r"(ok|FAIL|ERROR|skipped ['\"].*)"
+    outcomes: dict[str, str] = {}
     runtime = 0.0
-    running = None
+    described: list[str] = []
+    running: list[str] = []
     for line in output.splitlines():
-        line = line.strip()
-        if match := re.match(r"(.+?) \.\.\. +(ok|OK|FAIL|ERROR|skipped .*)$", line):
-            outcomes[match.group(1)] = names[match.group(2).split()[0].lower()]
-            running = None
-        elif " ... " in line:
+        # A test with a failed subtest gets no result, so the next test is on its line
+        *unfinished, line = re.split(r" \.\.\. (?=test\w* \([\w.]+\))", line.strip())
+        for name in unfinished:
+            add_outcome(outcomes, name, "failed")
+        if match := re.match(rf"(.+) \.\.\. {result}$", line):
+            for name in [match.group(1), *described]:
+                add_outcome(outcomes, name, names[match.group(2).split()[0]])
+            running = []
+        elif match := re.match(r"(.+?) \.\.\.( |$)", line):
             # the test printed something before its result
-            running = line.split(" ... ")[0]
-        elif running is not None and line.startswith("ok"):
-            outcomes[running] = "passed"
-            running = None
+            running = [match.group(1), *described]
+        elif running and (match := re.match(rf"{result}$", line)):
+            for name in running:
+                add_outcome(outcomes, name, names[match.group(1).split()[0]])
+            running = []
         elif match := re.match(r"(?:FAIL|ERROR): (.+)$", line):
-            outcomes[match.group(1)] = "failed"
+            add_outcome(outcomes, match.group(1), "failed")
         elif match := re.match(r"Ran \d+ tests? in ([\d.]+)s$", line):
             runtime += float(match.group(1))
+        described = [line] if re.match(r"test\w* \([\w.]+\)$", line) else []
     return outcomes, runtime
 
 
-def get_swebench_names(nodeid: str) -> set[str]:
-    """Get the names that SWE-bench may use for a pytest test.
+def get_swebench_name(nodeid: str, repo: str) -> str:
+    """Get the name that SWE-bench uses for a pytest test.
 
     Its names were read from pytest's text output, which cuts them off at the first
-    space. SymPy's names are only function names.
+    space, and some repos have their own rules.
     """
+    if repo == "sympy":
+        return nodeid.split("::")[-1]
     name = nodeid.split()[0]
-    # paths are shortened to their last part, and Matplotlib's mouse buttons are numbers
-    short_name = re.sub(r"\[/(?!/)[^*]*/([^/*]*)\]$", r"[/\1]", name)
-    short_name = short_name.replace("MouseButton.LEFT", "1")
-    short_name = short_name.replace("MouseButton.RIGHT", "3")
-    return {name, short_name, nodeid.split("::")[-1]}
+    if repo == "matplotlib":
+        name = name.replace("MouseButton.LEFT", "1").replace("MouseButton.RIGHT", "3")
+    elif repo in ("pylint", "requests"):
+        # paths are shortened to their last part
+        name = re.sub(r"\[/(?!/)[^*]*/([^/*]*)\]$", r"[/\1]", name)
+    return name
 
 
-def parse_pytest_report(report: Any) -> tuple[dict[str, str], float]:
+def parse_pytest_report(report: Any, repo: str) -> tuple[dict[str, str], float]:
     """Read the outcome of each test, and the runtime, from a pytest JSON report."""
     # older versions of pytest-json-report write a list of test phases
     tests = report["tests"] if isinstance(report, dict) else report
-    outcomes = {}
+    outcomes: dict[str, str] = {}
     runtime = 0.0
     for test in tests:
         runtime += test.get("call", test).get("duration", 0)
-        for name in get_swebench_names(test["nodeid"]):
-            # When several tests share a name, all of them have to pass
-            if outcomes.get(name, "passed") in PASSING_OUTCOMES:
-                outcomes[name] = test["outcome"]
+        add_outcome(outcomes, get_swebench_name(test["nodeid"], repo), test["outcome"])
     return outcomes, runtime
 
 
-def grade(example: Any, log_dir: Path) -> dict[str, Any]:
-    """Grade a task from the logs of its test run."""
+def grade(example: Any, log_dir: Path | None) -> dict[str, Any]:
+    """Grade a task from the logs of its test run, or without them if it couldn't run."""
     outcomes, runtime = {}, 0.0
-    if is_django(example):
+    if log_dir is not None and is_django(example):
         output_file = log_dir / "test_output.txt"
         if output_file.exists():
             output = output_file.read_text(encoding="utf-8", errors="replace")
             outcomes, runtime = parse_django_output(output)
-    else:
+    elif log_dir is not None:
         report_file = log_dir / "report.json"
         if report_file.exists():
-            outcomes, runtime = parse_pytest_report(json.loads(report_file.read_text()))
+            repo = example["repo"].split("/")[-1]
+            report = json.loads(report_file.read_text())
+            outcomes, runtime = parse_pytest_report(report, repo)
 
-    graded_tests = get_graded_tests(example)
-    num_passed = sum(outcomes.get(test) in PASSING_OUTCOMES for test in graded_tests)
+    fail_to_pass, pass_to_pass = get_graded_tests(example)
+    # SWE-bench doesn't count a skipped test as broken
+    not_broken = PASSING_OUTCOMES | {"skipped"}
+    num_passed = sum(outcomes.get(test) in PASSING_OUTCOMES for test in fail_to_pass)
+    num_passed += sum(outcomes.get(test) in not_broken for test in pass_to_pass)
+    num_tests = len(fail_to_pass) + len(pass_to_pass)
     return {
         "name": example["instance_id"],
         "sum": runtime,
-        "passed": num_passed / len(graded_tests),
+        "passed": num_passed / num_tests,
         "num_passed": num_passed,
-        "num_tests": len(graded_tests),
-        "resolved": num_passed == len(graded_tests),
+        "num_tests": num_tests,
+        "resolved": num_passed == num_tests,
     }
 
 

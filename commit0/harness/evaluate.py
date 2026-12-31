@@ -12,7 +12,12 @@ from typing import Iterator, Union
 from commit0.harness.run_pytest_ids import main as run_tests
 from commit0.harness.get_pytest_ids import main as get_tests
 from commit0.harness.constants import RepoInstance, SPLIT, RUN_PYTEST_LOG_DIR
-from commit0.harness.swebench import get_test_files, grade, is_swebench
+from commit0.harness.swebench import (
+    check_backend,
+    get_test_files,
+    grade,
+    is_swebench,
+)
 from commit0.harness.utils import get_hash_string, get_active_branch
 
 logging.basicConfig(
@@ -50,6 +55,7 @@ def main(
     dataset: Iterator[RepoInstance] = load_dataset(dataset_name, split=dataset_split)  # type: ignore
     swebench = is_swebench(dataset_name)
     if swebench:
+        check_backend(backend)
         if repo_split == "all":
             repos = dataset["instance_id"]  # type: ignore
         else:
@@ -83,6 +89,11 @@ def main(
         log_dirs.append(str(log_dir))
         triples.append((example["instance_id"], test_ids, branch))
 
+    if swebench and not swebench_examples:
+        raise ValueError(f"No SWE-bench task has {repo_split} in its instance id")
+
+    # These have no results, but there can be files from an unfinished run
+    failed_log_dirs = set()
     with tqdm(total=len(repos), smoothing=0, desc="Evaluating repos") as pbar:
         with ThreadPoolExecutor(max_workers=num_workers) as executor:
             # Create a future for running each instance
@@ -101,8 +112,8 @@ def main(
                     num_cpus,
                     rebuild_image=rebuild_image,
                     verbose=0,
-                ): repo
-                for repo, test_dir, branch in triples
+                ): (repo, log_dir)
+                for (repo, test_dir, branch), log_dir in zip(triples, log_dirs)
             }
             # Wait for each future to complete
             for future in as_completed(futures):
@@ -110,12 +121,14 @@ def main(
                 error = future.exception()
                 # a finished test run ends with sys.exit
                 if error is not None and not isinstance(error, SystemExit):
-                    logger.error(f"Could not run {futures[future]}: {error}")
+                    repo, log_dir = futures[future]
+                    logger.error(f"Could not run {repo}: {error}")
+                    failed_log_dirs.add(log_dir)
 
     if swebench:
         report_swebench(
             [
-                grade(example, Path(log_dir))
+                grade(example, None if log_dir in failed_log_dirs else Path(log_dir))
                 for example, log_dir in zip(swebench_examples, log_dirs)
             ]
         )
@@ -123,12 +136,12 @@ def main(
 
     # get numbers
     out = []
-    for name in tqdm(log_dirs):
-        report_file = os.path.join(name, "report.json")
-        name = name.split("/")[2]
+    for log_dir in tqdm(log_dirs):
+        report_file = os.path.join(log_dir, "report.json")
+        name = log_dir.split("/")[2]
         test_ids = get_tests(name, verbose=0)
         test_ids = [xx for x in test_ids for xx in x]
-        if not os.path.exists(report_file):
+        if log_dir in failed_log_dirs or not os.path.exists(report_file):
             out.append(
                 {
                     "name": name,
