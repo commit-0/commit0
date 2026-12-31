@@ -102,6 +102,25 @@ def test_graded_tests_skip_what_is_not_a_test() -> None:
     # pytest would run nothing at all if it was given a file that doesn't exist
     assert get_test_files(example) == ["testing/test_a.py"]
 
+    # a test patch that only changes a fixture file shouldn't drop the graded tests
+    fixture_only = make_example(
+        "flask",
+        ["tests/test_a.py::test_x"],
+        test_patch="diff --git a/tests/conftest.py b/tests/conftest.py\n",
+    )
+    assert get_graded_tests(fixture_only) == (["tests/test_a.py::test_x"], [])
+
+    pytest_fixture_only = make_example(
+        "pytest",
+        ["testing/test_a.py::test_x"],
+        ["testing/test_a.py::test_y", "[100%]"],
+        test_patch="diff --git a/testing/conftest.py b/testing/conftest.py\n",
+    )
+    assert get_graded_tests(pytest_fixture_only) == (
+        ["testing/test_a.py::test_x"],
+        ["testing/test_a.py::test_y"],
+    )
+
 
 def test_to_django_labels() -> None:
     """Verify that paths become labels and that labels are kept."""
@@ -130,6 +149,11 @@ test_xfail (a.b.Tests) ... expected failure
 test_fails (a.b.Tests) ... FAIL
 test_errors (a.b.Tests) ... ERROR
 test_subtests (a.b.Tests) ... test_next (a.b.Tests) ... ok
+test_subtests_described (a.b.Tests)
+A docstring subtest. ... test_after_subtest (a.b.Tests) ... ok
+test_prints_dots (a.b.Tests) ... starting
+step 1 ... done
+ok
 test_warns (a.b.Tests) ...\x20
 a warning
 ok
@@ -144,6 +168,8 @@ test_teardown (a.b.Tests) ... ok
 
 ======================================================================
 FAIL: test_fails (a.b.Tests)
+----------------------------------------------------------------------
+FAIL: test_subtests_described (a.b.Tests) (param=1)
 ----------------------------------------------------------------------
 ERROR: test_teardown (a.b.Tests)
 ----------------------------------------------------------------------
@@ -168,6 +194,10 @@ Ran 9 tests in 1.250s
     # a failed subtest leaves its test without a result
     assert outcomes["test_subtests (a.b.Tests)"] == "failed"
     assert outcomes["test_next (a.b.Tests)"] == "passed"
+    assert outcomes["A docstring subtest."] == "failed"
+    assert outcomes["test_subtests_described (a.b.Tests)"] == "failed"
+    assert outcomes["test_after_subtest (a.b.Tests)"] == "passed"
+    assert outcomes["test_prints_dots (a.b.Tests)"] == "passed"
     assert outcomes["test_warns (a.b.Tests)"] == "passed"
     assert outcomes["Two tests have this docstring."] == "failed"
     assert outcomes["test_prints_and_fails (a.b.Tests)"] == "failed"
@@ -256,6 +286,9 @@ def test_grade(tmp_path: Path) -> None:
     assert grade(SYMPY, tmp_path)["resolved"]
     # the tests couldn't be run, so these are not the results
     assert not grade(SYMPY, None)["resolved"]
+
+    empty = grade(make_example("flask", []), tmp_path)
+    assert (empty["passed"], empty["num_tests"], empty["resolved"]) == (0.0, 0, False)
 
 
 @pytest.mark.parametrize(
@@ -348,6 +381,8 @@ def test_scripts_for_pytest_itself() -> None:
     script = spec.eval_script.format(test_ids="testing/test_a.py", coverage="")
     version = script.index("export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYTEST=")
     assert version < script.index("pip install -e .")
+    assert "grep -hsoPm1 " in script
+    assert "| head -1" not in script
 
     spec = make_spec(FLASK, "swebench", absolute=True)
     assert "pytest pytest-cov coverage pytest-json-report" in spec.setup_script

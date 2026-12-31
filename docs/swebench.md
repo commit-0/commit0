@@ -61,13 +61,14 @@ For each task this runs the test files that contain the graded tests. It prints 
 of the graded tests passed, and how many tasks are resolved. As in SWE-bench, a test that
 passed before the fix may be skipped, but the tests for the issue itself have to pass.
 
-A few tasks can stay unresolved even with the real fix, as they do in SWE-bench:
+A few tasks can stay unresolved even with the real fix:
 
 - Some tests of `requests` call httpbin.org, so they can fail when that site is slow or
   has changed.
 - `astropy__astropy-8707` and `astropy__astropy-8872` have tests that fail with the version
-  of pytest that SWE-bench uses for them.
-- `astropy__astropy-7606` is graded on a test name that pytest doesn't print anymore.
+  of pytest installed for them.
+- `astropy__astropy-7606` is graded on a test name that newer versions of pytest don't
+  print anymore.
 - `django__django-10097` has no test files of its own, so it runs the whole test suite of
   Django. That takes about 10 minutes, and 12 of its 1,870 graded tests fail.
 

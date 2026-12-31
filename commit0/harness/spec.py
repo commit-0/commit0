@@ -323,7 +323,7 @@ class SWEBenchSpec(Spec):
             # pytest gets its version from git tags, which a shallow clone doesn't have.
             # It then refuses to run, so take the version from its changelog instead.
             results.append(
-                "export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYTEST=$(grep -hsoP '^pytest \\K\\d[\\d.]*' CHANGELOG.rst doc/en/changelog.rst | head -1)"
+                "export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYTEST=$(grep -hsoPm1 '^pytest \\K\\d[\\d.]*' CHANGELOG.rst doc/en/changelog.rst | sed -n 1p)"
             )
         if "install" in specs and specs["install"] is not None:
             installs = specs["install"].split("; ")

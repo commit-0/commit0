@@ -55,17 +55,21 @@ def get_patched_files(patch: str) -> list[str]:
 
 def get_graded_tests(example: Any) -> tuple[list[str], list[str]]:
     """List the tests that a fix has to make pass, and those that it must not break."""
-    patched_files = get_patched_files(example["test"]["test_patch"])
+    patched_files = set(get_patched_files(example["test"]["test_patch"]))
+    fail_to_pass = json.loads(example["test"]["FAIL_TO_PASS"])
+    pass_to_pass = json.loads(example["test"]["PASS_TO_PASS"])
+    filter_by_patch = is_pytest(example) and any(
+        "::" in test_id and test_id.split("::")[0] in patched_files
+        for test_id in fail_to_pass + pass_to_pass
+    )
 
     def is_real(test_id: str) -> bool:
         # The lists were read from pytest's text output. For pytest's own tests, that also
         # has progress markers, and the name of a test that only runs inside another test.
-        if "::" in test_id:
+        if "::" in test_id and filter_by_patch:
             return test_id.split("::")[0] in patched_files
         return test_id != "[100%]"
 
-    fail_to_pass = json.loads(example["test"]["FAIL_TO_PASS"])
-    pass_to_pass = json.loads(example["test"]["PASS_TO_PASS"])
     return list(filter(is_real, fail_to_pass)), list(filter(is_real, pass_to_pass))
 
 
@@ -120,20 +124,26 @@ def parse_django_output(output: str) -> tuple[dict[str, str], float]:
     """
     names = {"ok": "passed", "FAIL": "failed", "ERROR": "error", "skipped": "skipped"}
     result = r"(ok|FAIL|ERROR|skipped ['\"].*)"
+    test_name = r"test\w* \([\w.]+\)"
     outcomes: dict[str, str] = {}
     runtime = 0.0
     described: list[str] = []
     running: list[str] = []
     for line in output.splitlines():
         # A test with a failed subtest gets no result, so the next test is on its line
-        *unfinished, line = re.split(r" \.\.\. (?=test\w* \([\w.]+\))", line.strip())
-        for name in unfinished:
-            add_outcome(outcomes, name, "failed")
+        *unfinished, line = re.split(rf" \.\.\. (?={test_name})", line.strip())
+        if unfinished:
+            for name in [*unfinished, *described]:
+                add_outcome(outcomes, name, "failed")
+            described = []
+            running = []
         if match := re.match(rf"(.+) \.\.\. {result}$", line):
             for name in [match.group(1), *described]:
                 add_outcome(outcomes, name, names[match.group(2).split()[0]])
             running = []
-        elif match := re.match(r"(.+?) \.\.\.( |$)", line):
+        elif (
+            not running or described or re.match(rf"{test_name} \.\.\.( |$)", line)
+        ) and (match := re.match(r"(.+?) \.\.\.( |$)", line)):
             # the test printed something before its result
             running = [match.group(1), *described]
         elif running and (match := re.match(rf"{result}$", line)):
@@ -144,7 +154,7 @@ def parse_django_output(output: str) -> tuple[dict[str, str], float]:
             add_outcome(outcomes, match.group(1), "failed")
         elif match := re.match(r"Ran \d+ tests? in ([\d.]+)s$", line):
             runtime += float(match.group(1))
-        described = [line] if re.match(r"test\w* \([\w.]+\)$", line) else []
+        described = [line] if re.match(rf"{test_name}$", line) else []
     return outcomes, runtime
 
 
@@ -201,10 +211,10 @@ def grade(example: Any, log_dir: Path | None) -> dict[str, Any]:
     return {
         "name": example["instance_id"],
         "sum": runtime,
-        "passed": num_passed / num_tests,
+        "passed": num_passed / num_tests if num_tests else 0.0,
         "num_passed": num_passed,
         "num_tests": num_tests,
-        "resolved": num_passed == num_tests,
+        "resolved": num_tests > 0 and num_passed == num_tests,
     }
 
 
