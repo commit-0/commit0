@@ -33,6 +33,7 @@ def main(
         if "swe" in dataset_name.lower():
             if repo_split != "all" and repo_split not in example["instance_id"]:
                 continue
+            repo_name = example["instance_id"]
         else:
             if repo_split != "all" and repo_name not in SPLIT[repo_split]:
                 continue

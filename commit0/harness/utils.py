@@ -7,7 +7,7 @@ import time
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Union
 
 from fastcore.net import HTTP404NotFoundError, HTTP403ForbiddenError  # type: ignore
 from ghapi.core import GhApi
@@ -164,7 +164,10 @@ def create_repo_on_github(
 
 
 def generate_patch_between_commits(
-    repo: git.Repo, old_commit: str, new_commit: str
+    repo: git.Repo,
+    old_commit: str,
+    new_commit: str,
+    exclude: Sequence[str] = (),
 ) -> str:
     """Generate a patch string by comparing two specified commits.
 
@@ -173,6 +176,7 @@ def generate_patch_between_commits(
         repo (git.Repo): An instance of the git.Repo object representing the repository.
         old_commit (str): The hash or reference to the old commit.
         new_commit (str): The hash or reference to the new commit.
+        exclude (Sequence[str]): Files to leave out of the patch.
 
     Returns:
     -------
@@ -185,7 +189,12 @@ def generate_patch_between_commits(
     """
     try:
         patch = repo.git.diff(
-            old_commit, new_commit, "--", ".", ":(exclude)spec.pdf.bz2"
+            old_commit,
+            new_commit,
+            "--",
+            ".",
+            ":(exclude)spec.pdf.bz2",
+            *[f":(exclude,literal){file}" for file in exclude],
         )
         return patch + "\n\n"
     except git.GitCommandError as e:

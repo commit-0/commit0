@@ -2,16 +2,27 @@ import bz2
 import git
 import os
 import re
-from dataclasses import asdict
+import shlex
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import List
+from typing import Any, Iterable, List
 import fitz
+from datasets import load_dataset
 from import_deps import ModuleSet
 from graphlib import TopologicalSorter, CycleError
 import yaml
 
+from agent.agents import AgentReturn, AiderAgents
 from agent.class_types import AgentConfig
+from commit0.harness.constants import RepoInstance
+from commit0.harness.swebench import (
+    PROBLEM_STATEMENT_DATASET,
+    get_test_files,
+    is_swebench,
+)
 
+COMMIT0_PROMPT = "Here is your task:\nYou need to complete the implementations for all functions (i.e., those with pass statements) and pass the unit tests.\nDo not change the names of existing functions or classes, as they may be referenced from other code like unit tests, etc.\nWhen you generate code, you must maintain the original formatting of the function stubs (such as whitespaces), otherwise we will not able to search/replace blocks for code modifications, and therefore you will receive a score of 0 for your generated code."
+SWEBENCH_PROMPT = "Here is an issue that was reported in this repository. Change the source code to fix it. Do not change the tests."
 PROMPT_HEADER = ">>> Here is the Task:\n"
 REFERENCE_HEADER = "\n\n>>> Here is the Reference for you to finish the task:\n"
 REPO_INFO_HEADER = "\n\n>>> Here is the Repository Information:\n"
@@ -395,6 +406,69 @@ def get_message(
     message_to_agent = prompt + repo_info + unit_tests_info + spec_info
 
     return message_to_agent
+
+
+def get_repo_name(dataset_name: str, example: RepoInstance) -> str:
+    """Get the name of the directory that an example was cloned into."""
+    if is_swebench(dataset_name):
+        return example["instance_id"]
+    assert "commit0" in dataset_name
+    return example["repo"].split("/")[-1]
+
+
+def get_swebench_examples(dataset: Iterable[Any], repo_split: str) -> list[dict]:
+    """Select the SWE-bench tasks to run, and add the text of their issues."""
+    examples = [
+        example
+        for example in dataset
+        if repo_split == "all" or repo_split in example["instance_id"]
+    ]
+    if all("problem_statement" in example for example in examples):
+        return examples
+    issues = load_dataset(PROBLEM_STATEMENT_DATASET, split="test")
+    problem_statements = dict(zip(issues["instance_id"], issues["problem_statement"]))  # type: ignore
+    return [
+        {**example, "problem_statement": problem_statements[example["instance_id"]]}
+        for example in examples
+    ]
+
+
+def run_agent_on_issue(
+    agent: AiderAgents,
+    agent_config: AgentConfig,
+    example: RepoInstance,
+    repo_path: str,
+    branch: str,
+    backend: str,
+    commit0_config_file: str,
+    log_dir: Path,
+) -> AgentReturn:
+    """Ask the agent to fix the issue of a SWE-bench task.
+
+    The agent has to find the files to change by itself.
+    """
+    prompt = agent_config.user_prompt
+    if prompt == COMMIT0_PROMPT:
+        prompt = SWEBENCH_PROMPT
+    test_files = get_test_files(example)
+    message = get_message(
+        replace(
+            agent_config,
+            user_prompt=f"{prompt}\n\n{example['problem_statement']}",
+            # SWE-bench repos don't come with a specification
+            use_spec_info=False,
+        ),
+        repo_path,
+        # some of the test files are only added when the tests are run
+        test_files=[f for f in test_files if os.path.exists(Path(repo_path, f))],
+    )
+    test_cmd = ""
+    if agent_config.run_tests:
+        test_cmd = f"python -m commit0 test {repo_path} {shlex.quote(' '.join(test_files))} --branch {branch} --backend {backend} --commit0-config-file {commit0_config_file}"
+    lint_cmd = get_lint_cmd(
+        example["instance_id"], agent_config.use_lint_info, commit0_config_file
+    )
+    return agent.run(message, test_cmd, lint_cmd, [], log_dir)
 
 
 def update_message_with_dependencies(message: str, dependencies: list[str]) -> str:

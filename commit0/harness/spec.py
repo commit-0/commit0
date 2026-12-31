@@ -13,6 +13,12 @@ from commit0.harness.dockerfiles import (
     get_dockerfile_base,
     get_dockerfile_repo,
 )
+from commit0.harness.swebench import (
+    DJANGO_TEST_CMD,
+    is_django,
+    is_pytest,
+    is_scikit_learn,
+)
 
 
 @dataclass
@@ -217,9 +223,10 @@ class SWEBenchSpec(Spec):
         """
         specs = self.instance["setup"]
         repo = self.instance["repo"]
-        version = int(str(specs["python"]).split(".")[-1])
+        python = str(specs["python"])
+        version = int(python.split(".")[-1])
         if version < 7:
-            specs["python"] = 3.7
+            python = "3.7"
 
         base_commit = self.instance["base_commit"]
         setup_commands = [
@@ -232,7 +239,12 @@ class SWEBenchSpec(Spec):
             f"git fetch --depth 1 origin {base_commit}",
             # Remove the remote so the agent won't see newer commits.
             "git remote remove origin",
-            f"uv venv --python {specs['python']}",
+        ]
+        if version <= 7:
+            # Newer versions of uv can use Python 3.7, but can't download it
+            setup_commands.append("uvx uv@0.6.17 python install 3.7")
+        setup_commands += [
+            f"uv venv --python {python}",
             "source .venv/bin/activate",
             "which python",
         ]
@@ -277,27 +289,62 @@ class SWEBenchSpec(Spec):
             pip_packages = " ".join(pip_packages)
             cmd = f"uv pip install {pip_packages}"
             setup_commands.append(cmd)
-        setup_commands.append(
-            "uv pip install pytest pytest-cov coverage pytest-json-report"
-        )
+        if is_scikit_learn(self.instance):
+            # its code can't be compiled with newer versions
+            setup_commands.append(
+                'uv pip install "cython<3" "numpy<2" "setuptools<60" wheel'
+            )
+        test_packages = "pytest pytest-cov coverage pytest-json-report"
+        if is_pytest(self.instance):
+            # The repo's own version of pytest is installed later, and it can be too old
+            # for the latest plugins
+            test_packages += ' "pytest-cov<6" "pytest-metadata<3"'
+        if "pytest -n " in self.instance["test"]["test_cmd"]:
+            test_packages += " pytest-xdist"
+        setup_commands.append(f"uv pip install {test_packages}")
+        if is_pytest(self.instance):
+            # Versions around 6.0 can't convert the report of a skipped test to text in this
+            # way, so the JSON plugin would crash and end the test run
+            setup_commands.append(
+                "sed -i 's/report.longreprtext/str(report.longrepr or \"\")/' .venv/lib/python*/site-packages/pytest_jsonreport/serialize.py"
+            )
         return setup_commands
 
     def make_eval_script_list(self) -> list[str]:
         """Run the tests."""
+        if is_django(self.instance):
+            # Django's runner has no option for a JSON report or coverage
+            test_cmd = f"{DJANGO_TEST_CMD} {{test_ids}}"
+        else:
+            test_cmd = f"{self.instance['test']['test_cmd']} --json-report --json-report-file=report.json --continue-on-collection-errors{{coverage}} {{test_ids}}"
         specs = self.instance["setup"]
         results = []
+        if is_pytest(self.instance):
+            # pytest gets its version from git tags, which a shallow clone doesn't have.
+            # It then refuses to run, so take the version from its changelog instead.
+            results.append(
+                "export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYTEST=$(grep -hsoPm1 '^pytest \\K\\d[\\d.]*' CHANGELOG.rst doc/en/changelog.rst | sed -n 1p)"
+            )
         if "install" in specs and specs["install"] is not None:
             installs = specs["install"].split("; ")
+            if is_scikit_learn(self.instance):
+                # The tests import the source directory, so it has to be compiled in place.
+                # This is the command that SWE-bench uses. By default it would use clang,
+                # which has no OpenMP here.
+                installs = [
+                    "export CC=gcc CXX=g++",
+                    "python -m pip install --no-use-pep517 --no-build-isolation -e .",
+                ]
             for one in installs:
+                # Don't use `uv run` for these, because it first tries to install the repo
+                # in its own way, which fails for repos with an old build system. Newer
+                # versions of pip can't make an editable install of those repos either.
                 if "python -m pip install" in one:
-                    install = one.replace("python -m ", "uv run python -m ")
-                    install = "uv pip install pip && " + install
+                    install = 'uv pip install "pip<25.3" && ' + one
+                elif one.startswith("pip"):
+                    install = "uv " + one
                 else:
                     install = one
-                if install.startswith("pip"):
-                    install = "uv " + install
-                elif install.startswith("python setup.py"):
-                    install = install.replace("python ", "uv run python ")
                 results.append(install)
         eval_script_list = (
             [
@@ -309,7 +356,7 @@ class SWEBenchSpec(Spec):
             + results
             + [
                 "git status",
-                f"{self.instance['test']['test_cmd']} --json-report --json-report-file=report.json --continue-on-collection-errors{{coverage}} {{test_ids}} > test_output.txt 2>&1",
+                f"{test_cmd} > test_output.txt 2>&1",
                 "echo $? > pytest_exit_code.txt",
             ]
         )

@@ -10,7 +10,10 @@ from agent.agent_utils import (
     get_changed_files_from_commits,
     update_message_with_dependencies,
     get_lint_cmd,
+    get_repo_name,
+    get_swebench_examples,
     read_yaml_config,
+    run_agent_on_issue,
 )
 import json
 import subprocess
@@ -21,6 +24,7 @@ from agent.class_types import AgentConfig
 from commit0.harness.constants import SPLIT
 from commit0.harness.get_pytest_ids import main as get_tests
 from commit0.harness.constants import RUN_AGENT_LOG_DIR, RepoInstance
+from commit0.harness.swebench import is_swebench
 from commit0.cli import read_commit0_config_file
 from pathlib import Path
 from datetime import datetime
@@ -47,10 +51,10 @@ class DirContext:
 
 
 def run_eval_after_each_commit(
-    branch: str, backend: str, commit0_config_file: str
+    branch: str, backend: str, commit0_config_file: str, timeout: int = 100
 ) -> str:
     """Run the eval command after each commit."""
-    eval_cmd = f"python -m commit0 evaluate --branch {branch} --backend {backend} --commit0-config-file {commit0_config_file} --timeout 100"
+    eval_cmd = f"python -m commit0 evaluate --branch {branch} --backend {backend} --commit0-config-file {commit0_config_file} --timeout {timeout}"
     try:
         result = subprocess.run(
             eval_cmd, shell=True, capture_output=True, text=True, check=True
@@ -76,8 +80,8 @@ def run_agent_for_repo(
     # get repo info
     commit0_config = read_commit0_config_file(commit0_config_file)
 
-    assert "commit0" in commit0_config["dataset_name"]
-    _, repo_name = example["repo"].split("/")
+    swebench = is_swebench(commit0_config["dataset_name"])
+    repo_name = get_repo_name(commit0_config["dataset_name"], example)
 
     # before starting, display all information to terminal
     update_queue.put(("start_repo", (repo_name, 0)))
@@ -121,21 +125,23 @@ def run_agent_for_repo(
         local_repo.git.reset("--hard", example["base_commit"])
 
     # get target files to edit and test files to run
-    target_edit_files, import_dependencies = get_target_edit_files(
-        local_repo,
-        example["src_dir"],
-        example["test"]["test_dir"],
-        branch,
-        example["reference_commit"],
-        agent_config.use_topo_sort_dependencies,
-    )
+    target_edit_files, import_dependencies, test_files = [], {}, []
+    if not swebench:
+        target_edit_files, import_dependencies = get_target_edit_files(
+            local_repo,
+            example["src_dir"],
+            example["test"]["test_dir"],
+            branch,
+            example["reference_commit"],
+            agent_config.use_topo_sort_dependencies,
+        )
+        # Call the commit0 get-tests command to retrieve test files
+        test_files_str = [xx for x in get_tests(repo_name, verbose=0) for xx in x]
+        test_files = sorted(list(set([i.split(":")[0] for i in test_files_str])))
 
     lint_files = get_changed_files_from_commits(
         local_repo, "HEAD", example["base_commit"]
     )
-    # Call the commit0 get-tests command to retrieve test files
-    test_files_str = [xx for x in get_tests(repo_name, verbose=0) for xx in x]
-    test_files = sorted(list(set([i.split(":")[0] for i in test_files_str])))
 
     # prepare the log dir
     experiment_log_dir = (
@@ -156,7 +162,30 @@ def run_agent_for_repo(
         if agent_config is None:
             raise ValueError("Invalid input")
 
-        if agent_config.run_tests:
+        if swebench and (
+            agent_config.run_tests or not agent_config.run_entire_dir_lint
+        ):
+            update_queue.put(("start_repo", (repo_name, 1)))
+            update_queue.put(("set_current_file", (repo_name, "issue")))
+            agent_return = run_agent_on_issue(
+                agent,
+                agent_config,
+                example,
+                repo_path,
+                branch,
+                backend,
+                commit0_config_file,
+                experiment_log_dir / "issue",
+            )
+            if agent_config.record_test_for_each_commit:
+                current_commit = local_repo.head.commit.hexsha
+                eval_results[current_commit] = run_eval_after_each_commit(
+                    branch, backend, commit0_config_file, timeout=1800
+                )
+            update_queue.put(
+                ("update_money_display", (repo_name, "issue", agent_return.last_cost))
+            )
+        elif agent_config.run_tests:
             update_queue.put(("start_repo", (repo_name, len(test_files))))
             # when unit test feedback is available, iterate over test files
             for test_file in test_files:
@@ -280,18 +309,21 @@ def run_agent(
     dataset = load_dataset(
         commit0_config["dataset_name"], split=commit0_config["dataset_split"]
     )
-    filtered_dataset = [
-        example
-        for example in dataset
-        if commit0_config["repo_split"] == "all"
-        or (
-            isinstance(example, dict)
-            and "repo" in example
-            and isinstance(example["repo"], str)
-            and example["repo"].split("/")[-1]
-            in SPLIT.get(commit0_config["repo_split"], [])
-        )
-    ]
+    if is_swebench(commit0_config["dataset_name"]):
+        filtered_dataset = get_swebench_examples(dataset, commit0_config["repo_split"])
+    else:
+        filtered_dataset = [
+            example
+            for example in dataset
+            if commit0_config["repo_split"] == "all"
+            or (
+                isinstance(example, dict)
+                and "repo" in example
+                and isinstance(example["repo"], str)
+                and example["repo"].split("/")[-1]
+                in SPLIT.get(commit0_config["repo_split"], [])
+            )
+        ]
     assert len(filtered_dataset) > 0, "No examples available"
 
     # if len(filtered_dataset) > 1:
@@ -309,7 +341,7 @@ def run_agent(
 
     with TerminalDisplay(len(filtered_dataset)) as display:
         not_started_repos = [
-            cast(RepoInstance, example)["repo"].split("/")[-1]
+            get_repo_name(commit0_config["dataset_name"], cast(RepoInstance, example))
             for example in filtered_dataset
         ]
         display.set_not_started_repos(not_started_repos)

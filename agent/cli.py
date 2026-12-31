@@ -3,7 +3,7 @@ from agent.run_agent_no_rich import run_agent as run_agent_no_rich
 from agent.run_agent import run_agent
 from commit0.harness.constants import RUN_AGENT_LOG_DIR
 import subprocess
-from agent.agent_utils import write_agent_config
+from agent.agent_utils import COMMIT0_PROMPT, write_agent_config
 
 agent_app = typer.Typer(
     no_args_is_help=True,
@@ -80,7 +80,7 @@ def config(
         help="Use the user prompt instead of the default prompt",
     ),
     user_prompt: str = typer.Option(
-        "Here is your task:\nYou need to complete the implementations for all functions (i.e., those with pass statements) and pass the unit tests.\nDo not change the names of existing functions or classes, as they may be referenced from other code like unit tests, etc.\nWhen you generate code, you must maintain the original formatting of the function stubs (such as whitespaces), otherwise we will not able to search/replace blocks for code modifications, and therefore you will receive a score of 0 for your generated code.",
+        COMMIT0_PROMPT,
         help="User prompt to use",
     ),
     topo_sort_dependencies: bool = typer.Option(
